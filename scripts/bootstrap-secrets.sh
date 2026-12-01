@@ -170,6 +170,23 @@ kubectl -n "$PORTAL_NAMESPACE" create secret generic portal-mongo \
   || die "could not create or update Secret $PORTAL_NAMESPACE/portal-mongo"
 echo "bootstrap-secrets ok: Secret $PORTAL_NAMESPACE/portal-mongo is in place (values not shown)"
 
+# --- monitoring namespace (Grafana admin) --------------------------------------
+# Grafana (idp-gitops kube-prometheus-stack, wave 15) reads its admin login from Secret
+# monitoring/grafana-admin. The password is generated into Secret Manager (grafana-admin-password)
+# and never printed; read it with:
+#   gcloud secrets versions access latest --secret=grafana-admin-password
+# Grafana is reachable only through the Tailscale Ingress grafana-admin (docs/tailscale.md).
+MONITORING_NAMESPACE="${MONITORING_NAMESPACE:-monitoring}"
+ensure_secret grafana-admin-password
+read_secret grafana-admin-password "$tmp/grafana-admin-password"
+printf 'admin' >"$tmp/grafana-admin-user"
+ensure_namespace "$MONITORING_NAMESPACE"
+kubectl -n "$MONITORING_NAMESPACE" create secret generic grafana-admin \
+  --from-file=admin-user="$tmp/grafana-admin-user" \
+  --from-file=admin-password="$tmp/grafana-admin-password" --dry-run=client -o yaml | kubectl apply -f - >/dev/null \
+  || die "could not create or update Secret $MONITORING_NAMESPACE/grafana-admin"
+echo "bootstrap-secrets ok: Secret $MONITORING_NAMESPACE/grafana-admin is in place (values not shown)"
+
 # Optional: the notifier's Resend API key. A human creates the Secret Manager
 # secret and adds the version (docs/order-events.md); Terraform does not manage it. Until then sending is
 # off (NOTIFIER_SEND_EMAIL unset) and the notifier mounts the Secret with optional: true, so a
