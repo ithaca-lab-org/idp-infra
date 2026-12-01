@@ -27,7 +27,7 @@ CLUSTER="${CLUSTER:-idp}"
 DOMAIN="${DOMAIN:-ithaca-idp.com}"
 TIMEOUT="${VERIFY_TIMEOUT:-900}" # seconds to wait for the sync waves to settle
 INTERVAL=10
-TOTAL_STEPS=8
+TOTAL_STEPS=9
 
 START=$SECONDS
 RESULTS=""
@@ -476,4 +476,31 @@ exit "$rc"'
   pass "VSO synced Secret vault-demo/hello (key message present, value not shown)"
 else
   skip "vault not deployed yet"
+fi
+
+# --- 9. monitoring ------------------------------------------------------------
+step 9 "monitoring (Prometheus targets up, Grafana Available)"
+if kubectl get applications.argoproj.io kube-prometheus-stack -n argocd >/dev/null 2>&1; then
+  command -v jq >/dev/null 2>&1 || fail "jq not found on PATH (needed to read the Prometheus targets)"
+  kubectl -n monitoring rollout status deployment/kube-prometheus-stack-grafana --timeout=180s >/dev/null \
+    || fail "deployment kube-prometheus-stack-grafana in monitoring is not Available (kubectl -n monitoring describe pod -l app.kubernetes.io/name=grafana; Secret monitoring/grafana-admin missing? run ./scripts/bootstrap-secrets.sh)"
+  # Prometheus is never exposed: ask it through the API server's service proxy (port name http-web).
+  PROM_API="/api/v1/namespaces/monitoring/services/http:kube-prometheus-stack-prometheus:http-web/proxy/api/v1/targets?state=active"
+  info "waiting up to 300s for Prometheus to scrape its targets"
+  deadline=$((SECONDS + 300))
+  while :; do
+    targets="$(kubectl get --raw "$PROM_API" 2>/dev/null || true)"
+    total="$(jq -r '.data.activeTargets | length' <<<"$targets" 2>/dev/null || echo 0)"
+    down="$(jq -r '[.data.activeTargets[] | select(.health != "up")] | length' <<<"$targets" 2>/dev/null || echo 1)"
+    [ "${total:-0}" -ge 5 ] && [ "${down:-1}" -eq 0 ] && break
+    if [ "$SECONDS" -ge "$deadline" ]; then
+      jq -r '.data.activeTargets[]? | select(.health != "up") | "    down: \(.scrapePool) \(.lastError)"' <<<"$targets" 2>/dev/null | head -n 10 >&2 || true
+      fail "Prometheus has ${total:-0} active targets, ${down:-?} not up after 300s (kubectl -n monitoring get pods; kubectl -n monitoring logs -l app.kubernetes.io/name=prometheus)"
+    fi
+    info "targets: ${total:-0} active, ${down:-?} not up, retrying"
+    sleep "$INTERVAL"
+  done
+  pass "Prometheus scrapes $total targets, all up; Grafana Available (reached over Tailscale only)"
+else
+  skip "kube-prometheus-stack not deployed yet"
 fi
