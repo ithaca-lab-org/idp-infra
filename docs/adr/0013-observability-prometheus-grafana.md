@@ -21,7 +21,7 @@ Install `kube-prometheus-stack` with Argo CD, scrape every platform component an
 
 ### Stack
 
-- Argo app `kube-prometheus-stack` in namespace `monitoring` (idp-gitops, new sync wave after Istio and before the portal; CRDs applied first and with server-side apply because of the size of the Prometheus Operator CRDs).
+- Argo app `kube-prometheus-stack` in namespace `monitoring` (idp-gitops, sync wave 15, after Spinnaker so it does not delay the critical path of a build; Grafana's Tailscale Ingress is wave 16; CRDs applied first and with server-side apply because of the size of the Prometheus Operator CRDs).
 - Components: Prometheus Operator, Prometheus, Grafana, kube-state-metrics, node-exporter. **Alertmanager off** in the first pass (see Q3).
 - Trimmed for the node: retention about 6 hours, no persistent disk (or a small one if measured necessary), control-plane scrapers (etcd, scheduler, controller-manager) disabled because GKE does not expose them, explicit resource requests and limits.
 - Prometheus is not exposed. Grafana is reached over Tailscale like the other admin UIs (an Ingress in a separate `*-admin-access` Argo app, as for Argo CD, Vault and Spinnaker). Its admin password is generated into Secret Manager and copied in by `bootstrap-secrets.sh`; never in Git or logs.

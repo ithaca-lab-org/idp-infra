@@ -484,12 +484,14 @@ if kubectl get applications.argoproj.io kube-prometheus-stack -n argocd >/dev/nu
   command -v jq >/dev/null 2>&1 || fail "jq not found on PATH (needed to read the Prometheus targets)"
   kubectl -n monitoring rollout status deployment/kube-prometheus-stack-grafana --timeout=180s >/dev/null \
     || fail "deployment kube-prometheus-stack-grafana in monitoring is not Available (kubectl -n monitoring describe pod -l app.kubernetes.io/name=grafana; Secret monitoring/grafana-admin missing? run ./scripts/bootstrap-secrets.sh)"
-  # Prometheus is never exposed: ask it through the API server's service proxy (port name http-web).
-  PROM_API="/api/v1/namespaces/monitoring/services/http:kube-prometheus-stack-prometheus:http-web/proxy/api/v1/targets?state=active"
+  # Prometheus is never exposed: ask it from inside its own pod. `kubectl exec` goes through the API
+  # server and the kubelet, not the pod network, so the default-deny policy does not apply (the API
+  # server's service proxy would be dropped: private GKE connects through konnectivity in kube-system).
   info "waiting up to 300s for Prometheus to scrape its targets"
   deadline=$((SECONDS + 300))
   while :; do
-    targets="$(kubectl get --raw "$PROM_API" 2>/dev/null || true)"
+    targets="$(kubectl -n monitoring exec prometheus-kube-prometheus-stack-prometheus-0 -c prometheus -- \
+      wget -qO- 'http://localhost:9090/api/v1/targets?state=active' 2>/dev/null || true)"
     total="$(jq -r '.data.activeTargets | length' <<<"$targets" 2>/dev/null || echo 0)"
     down="$(jq -r '[.data.activeTargets[] | select(.health != "up")] | length' <<<"$targets" 2>/dev/null || echo 1)"
     [ "${total:-0}" -ge 5 ] && [ "${down:-1}" -eq 0 ] && break
