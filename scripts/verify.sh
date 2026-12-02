@@ -484,14 +484,28 @@ if kubectl get applications.argoproj.io kube-prometheus-stack -n argocd >/dev/nu
   command -v jq >/dev/null 2>&1 || fail "jq not found on PATH (needed to read the Prometheus targets)"
   kubectl -n monitoring rollout status deployment/kube-prometheus-stack-grafana --timeout=180s >/dev/null \
     || fail "deployment kube-prometheus-stack-grafana in monitoring is not Available (kubectl -n monitoring describe pod -l app.kubernetes.io/name=grafana; Secret monitoring/grafana-admin missing? run ./scripts/bootstrap-secrets.sh)"
-  # Prometheus is never exposed: ask it from inside its own pod. `kubectl exec` goes through the API
-  # server and the kubelet, not the pod network, so the default-deny policy does not apply (the API
-  # server's service proxy would be dropped: private GKE connects through konnectivity in kube-system).
+  # Prometheus is never exposed and its image is distroless (no shell, no wget), so ask it through
+  # `kubectl port-forward`. Like `kubectl exec` it goes through the API server and the kubelet, not the
+  # pod network, so the default-deny policy does not apply (the API server's service proxy would be
+  # dropped: private GKE connects through konnectivity in kube-system).
+  command -v curl >/dev/null 2>&1 || fail "curl not found on PATH (needed to read the Prometheus targets)"
+  prom_targets() {
+    local port="${PROM_PF_PORT:-19090}" pid out=""
+    kubectl -n monitoring port-forward pod/prometheus-kube-prometheus-stack-prometheus-0 "$port:9090" >/dev/null 2>&1 &
+    pid=$!
+    for _ in 1 2 3 4 5; do
+      out="$(curl -fsS -m 5 "http://127.0.0.1:$port/api/v1/targets?state=active" 2>/dev/null)" && break
+      out=""
+      sleep 1
+    done
+    kill "$pid" 2>/dev/null || true
+    wait "$pid" 2>/dev/null || true
+    printf '%s' "$out"
+  }
   info "waiting up to 300s for Prometheus to scrape its targets"
   deadline=$((SECONDS + 300))
   while :; do
-    targets="$(kubectl -n monitoring exec prometheus-kube-prometheus-stack-prometheus-0 -c prometheus -- \
-      wget -qO- 'http://localhost:9090/api/v1/targets?state=active' 2>/dev/null || true)"
+    targets="$(prom_targets)"
     total="$(jq -r '.data.activeTargets | length' <<<"$targets" 2>/dev/null || echo 0)"
     down="$(jq -r '[.data.activeTargets[] | select(.health != "up")] | length' <<<"$targets" 2>/dev/null || echo 1)"
     [ "${total:-0}" -ge 5 ] && [ "${down:-1}" -eq 0 ] && break

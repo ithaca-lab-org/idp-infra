@@ -14,7 +14,7 @@ Argo CD apps in idp-gitops (wave 15 and 16): `kube-prometheus-stack` (Prometheus
 
 ## Check it
 
-`scripts/verify.sh` step 9 asks Prometheus for its active targets from inside the Prometheus pod (`kubectl exec`, which the default-deny policy does not block) and fails if fewer than 5 are up or any is down. By hand: `kubectl -n monitoring get pods`.
+`scripts/verify.sh` step 9 asks Prometheus for its active targets through `kubectl port-forward` to the Prometheus pod (the image is distroless, so no `exec`; port-forward does not use the pod network, so the default-deny policy does not block it; local port 19090, override with `PROM_PF_PORT`) and fails if fewer than 5 are up or any is down. By hand: `kubectl -n monitoring get pods`.
 
 ## Measure before tuning (ADR 0013, decision 6)
 
