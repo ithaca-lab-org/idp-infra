@@ -1,6 +1,6 @@
 # 0013. Observability: Prometheus and Grafana for the platform and for every deployed app
 
-- Status: DRAFT, proposed (nothing built; the open decisions below have a recommended answer each and must be confirmed before acceptance)
+- Status: ACCEPTED 2026-12-01 (decisions 1 to 7 below accepted as recommended by the owner). Phase 1 and phase 2a are built and proven on GKE (2026-12-02 and 2026-12-04/05); phase 2b onward is not built. Open points are listed under "Still open".
 - Date: 2026-11-29
 
 ## Context
@@ -15,7 +15,7 @@ Constraints that shape the design:
 - **Tenants are isolated.** Namespaces have a default-deny ingress NetworkPolicy and (Order #03) a default AuthorizationPolicy per workload. Prometheus has no multi-tenancy: anyone who can run PromQL can read every namespace.
 - **Private by default.** Admin UIs are reached over Tailscale (ADR 0005); secrets live in Secret Manager, never in Git.
 
-## Decision (proposed)
+## Decision
 
 Install `kube-prometheus-stack` with Argo CD, scrape every platform component and every tenant workload automatically, and give tenants their metrics through the portal first.
 
@@ -57,7 +57,7 @@ Prometheus cannot separate tenants, so tenants do not get raw Prometheus or an u
 
 GKE already ships container logs to Cloud Logging; the notes prefer it over Loki. Traces go to Cloud Trace through an OTel Collector. Both get their own ADR or an addendum.
 
-## Open decisions (answer before acceptance)
+## Decisions (all accepted 2026-12-01)
 
 Each has a recommended answer; none is decided.
 
@@ -91,10 +91,38 @@ Each has a recommended answer; none is decided.
 - **Raw `ServiceMonitor` written by tenants.** Flexible but allows cross-namespace scraping and cardinality attacks without the admission policy above.
 - **Loki for logs.** Another stateful component on a crowded node; Cloud Logging is already on.
 
-## Proposed phases
+## Phases
 
-1. The stack only (Argo apps, Grafana over Tailscale, secret, NetworkPolicies) plus a `verify.sh` target-health check. Measure capacity.
-2. Platform component monitors and dashboards, including the portal custom metrics.
-3. The tenant golden path: automatic `PodMonitor`, the scrape NetworkPolicy, the admission policy, the mesh spike, and the portal metrics charts from ingress gateway metrics.
+1. **DONE.** The stack only (Argo apps, Grafana over Tailscale, secret, NetworkPolicies) plus a `verify.sh` target-health check. Proven 2026-12-02: all targets up, the stack uses about 1.1 GiB (Grafana 485Mi, Prometheus 519Mi). Lessons: the Prometheus Operator CRDs are their own earlier Argo app (otherwise the operator starts first and leaves its Prometheus controller off); the Prometheus image is distroless, so it is queried with `kubectl port-forward`; the Grafana chart default ClusterRole can read every Secret, so RBAC and sidecars are namespaced.
+2. Platform component monitors and dashboards, in tiers:
+   - **2a DONE (2026-12-04/05):** istiod, ztunnel, the ingress gateway and cert-manager, plus three dashboards (ingress gateway RED with Envoy response flags, certificates, Istio control plane).
+   - **2b:** operator, Argo CD, Keycloak, Vault and the Vault Secrets Operator (see "Phase 2b facts"). Needs an Opus review: NetworkPolicy allows and RBAC.
+   - **2c:** metrics in the portal binaries (portal-api custom metrics, broker, delivery, notifier): code in `idp-portal`, a new image and a pin bump.
+   - **2d:** Spinnaker (see "Spinnaker").
+3. The tenant golden path: automatic `PodMonitor`, the scrape NetworkPolicy, the admission policy, the mesh spike, and the portal metrics charts from ingress gateway metrics. Added items (questions of 2026-11-29): a portal **Traffic page** (gateway response codes and Envoy response flags), **tenant access logs** (needs its own design: the shared gateway log mixes all tenants, so the portal would filter by namespace on the server and would hold a broad log-read credential), and the **tenant `kubectl` question** (today only the owner has the `admin` RoleBinding; options: portal-only read access to pods, events and logs first, or `kubectl` through Keycloak groups with GKE Identity Service, unverified).
 4. Optional tenant Grafana after its spike.
 5. Alertmanager, alerts (including Certificate not Ready), SLOs and OpenCost; the iTop incident receiver after ADR 0012.
+
+## Phase 2b facts (read from the live cluster, 2026-12-05)
+
+- **Argo CD:** containers name their metrics port `metrics` (controller 8082, server 8083, repo-server 8084, applicationset 8080). The chart's own NetworkPolicies already allow `metrics` from any namespace for the controller and the repo server, the server allows any source, and the applicationset controller has no policy. So PodMonitors are enough: no policy change, no restart.
+- **idp-operator:** serves HTTPS on `:8443` with Kubernetes authentication and authorization (`--metrics-secure` defaults to true) and its ClusterRole already allows token and access reviews. No `/metrics` reader role exists for it: add a ClusterRole (`nonResourceURLs: /metrics`, `get`) and bind it to Prometheus's ServiceAccount; the serving certificate is self-signed (skip verification or give it a certificate); add a NetworkPolicy allow for Prometheus on 8443 (the namespace has default-deny). No operator restart.
+- **Keycloak:** `KC_METRICS_ENABLED` is already set and the management port 9000 is exposed by the Service as `http-internal`. Only a NetworkPolicy allow for Prometheus on 9000 (today only 8080 is allowed from the gateway and admin proxies) and a ServiceMonitor are needed. No restart.
+- **Vault Secrets Operator:** `kube-rbac-proxy` on `:8443` with the existing ClusterRole `vault-secrets-operator-metrics-reader`; bind it to Prometheus's ServiceAccount and scrape over HTTPS with a bearer token (self-signed certificate). No NetworkPolicy in that namespace. No restart.
+- **Vault:** TLS listener, no `telemetry` block, StatefulSet update strategy `OnDelete`. Scraping `/v1/sys/metrics?format=prometheus` needs either an unauthenticated-metrics listener setting (a config change that applies only when a pod is replaced) or a token. See "Vault metrics".
+- **idp-broker and idp-delivery:** a `--metrics-bind-address` flag exists (default off) and would serve plain HTTP without authentication, which needs an argument change and so restarts the pods; left to 2c.
+- **portal-api and notifier:** expose no metrics.
+
+## Vault metrics (open: the owner asked which is ideal in production)
+
+- **Token and policy** (a Vault policy that only reads `sys/metrics`, a token for Prometheus) is the usual production choice: least privilege and auditable, and the endpoint stays authenticated. It needs no Vault configuration change, so it avoids a Vault restart (the Prometheus format is on by default). Costs: a token has to be created (for example by `bootstrap-secrets.sh` with the bootstrap token) and stored in a Secret in `monitoring`, it expires (production would renew it with Vault Agent), and Prometheus needs Vault's CA and the server name (`vault.vault.svc`) to verify TLS.
+- **Unauthenticated metrics** (`unauthenticated_metrics_access` on a listener) limited by a NetworkPolicy to Prometheus is simpler, but anything that reaches the port reads Vault's operational metrics and the setting is a config change.
+- **Recommendation:** token and policy, because it is the production-ideal answer and it needs no restart. Pending the owner's confirmation.
+
+## Restarts
+
+The owner wants to avoid restarts of running components. Phase 2b as listed causes none: Argo CD, the operator, Keycloak and the Vault Secrets Operator need only monitors, RBAC and NetworkPolicies; Vault's token approach changes no server configuration. Broker and delivery metrics (which would restart those pods) are in 2c. Merging while the cluster is down also avoids any rollout.
+
+## Spinnaker
+
+A critical delivery path (the `idp-delivery` controller depends on Gate), so it should be monitored. Production practice: the Spinnaker services expose metrics through Spectator, which the `spinnaker-monitoring` daemon turns into Prometheus metrics, or the services' own Prometheus endpoints in newer releases (unverified for 2026.4.1). Key signals: Orca queue depth and pipeline execution success, failure and duration, Clouddriver cache age and caching-agent errors, Gate and Front50 latency and errors, plus Redis and MySQL health. Phase 2d starts with a spike to confirm what the deployed version exposes. Until then, kube-state-metrics already gives pod readiness and restarts for the `spinnaker` namespace.
