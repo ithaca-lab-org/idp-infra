@@ -244,6 +244,8 @@ path "sys/auth/*" { capabilities = ["create", "read", "update", "delete", "sudo"
 path "sys/policies/acl/*" { capabilities = ["create", "read", "update", "delete", "list"] }
 path "auth/kubernetes/*" { capabilities = ["create", "read", "update", "delete", "list"] }
 path "kv/*" { capabilities = ["create", "read", "update", "delete", "list"] }
+path "auth/token/roles/prometheus-metrics" { capabilities = ["create", "update"] }
+path "auth/token/create/prometheus-metrics" { capabilities = ["update"] }
 path "auth/token/revoke-self" { capabilities = ["update"] }'
 
 # Runs inside vault-0 (`sh -c`; the script text holds no secret). STDIN: the root token on the
