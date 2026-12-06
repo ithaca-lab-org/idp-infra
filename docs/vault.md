@@ -40,7 +40,7 @@ envs/persistent (CI)                  idp-gitops (Argo CD)                    ma
 
 `vault-recovery-keys` is not in Terraform (CI's apply identity cannot write Secret Manager). `bootstrap-secrets.sh` creates it on first use (needs `roles/secretmanager.admin` the first time, then version add). No value reaches the terminal, argv, env, logs or Git: the init output lives only in a 0600 file in the script's private temp dir (deleted right after use). Inside `vault-0` the root token sits in the CLI token helper file `$HOME/.vault-token` for the few commands that need it and is removed by a trap.
 
-The bootstrap token's policy is defined once, in `VAULT_BOOTSTRAP_POLICY` in `scripts/bootstrap-secrets.sh` (audit devices, mounts, auth methods, ACL policies, `auth/kubernetes/*`, `kv/*`, `auth/token/revoke-self`). Add paths there if the config Job needs more.
+The bootstrap token's policy is defined once, in `VAULT_BOOTSTRAP_POLICY` in `scripts/bootstrap-secrets.sh` (audit devices, mounts, auth methods, ACL policies, `auth/kubernetes/*`, `kv/*`, `auth/token/create-orphan` for the Prometheus metrics token, `auth/token/revoke-self`). Add paths there if the config Job needs more.
 
 ## Init flow (every `make up`)
 
