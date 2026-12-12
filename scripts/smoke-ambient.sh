@@ -27,7 +27,7 @@ set -euo pipefail
 # supported Istio minor that lists the cluster's Kubernetes version.
 ISTIO_VERSION="1.27.1"
 HELM_REPO_NAME="istio"
-HELM_REPO_URL="https://istio-release.storage.googleapis.com/charts"
+HELM_REPO_URL="https://blob.istio.io/istio-release/charts"
 # UNVERIFIED: tags believed to exist; pin by digest once pulled once.
 CLIENT_IMAGE="curlimages/curl:8.10.1"
 ECHO_IMAGE="registry.k8s.io/e2e-test-images/agnhost:2.53"
