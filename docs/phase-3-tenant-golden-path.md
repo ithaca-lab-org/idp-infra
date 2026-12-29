@@ -1,6 +1,6 @@
 # Phase 3 design: metrics for tenant apps (ADR 0013)
 
-Status: DRAFT, not reviewed, not accepted. Nothing here is built.
+Status: DRAFT, reviewed once (Opus, 2026-12-29), not accepted. Nothing here is built.
 
 ## Goal
 
@@ -41,31 +41,49 @@ anything that passes the NetworkPolicy read a tenant's metrics, and the scrape i
 | Object | Change |
 |---|---|
 | AuthorizationPolicy (per workload) | one more rule: the Prometheus principal, to port `9090` only |
-| NetworkPolicy (per namespace) | new `idp-allow-prometheus`: from Prometheus pods in `monitoring`, TCP 15008 |
+| NetworkPolicy (per namespace) | new `idp-allow-prometheus`: to pods that have the workload label, from Prometheus pods in `monitoring`, TCP 15008 |
 | PodMonitor (per workload) | selects `idp.ithaca-idp.com/workload=<name>`, port `metrics`, owned by the WorkloadIdentity, with the release label and no `namespaceSelector` |
 
 The NetworkPolicy sees only the mesh tunnel port, so it cannot narrow to 9090; the AuthorizationPolicy
-does. A pod without the workload label has no AuthorizationPolicy, so Prometheus could reach any of its
-ports. Only a monitor makes it do so, and only the operator writes monitors.
+does. Selecting only labelled pods matters: a pod without the label has no AuthorizationPolicy.
 
-Behind a flag, `TENANT_METRICS_ENABLED`. A missing PodMonitor CRD must skip only the PodMonitor, not the
-whole WorkloadIdentity controller.
+Behind a flag, `TENANT_METRICS_ENABLED`:
+
+- The admission policy admits exactly two AuthorizationPolicy shapes (with and without the Prometheus
+  rule). Pinning only the new one would, with the flag off, block the first child and so every new
+  workload.
+- Turning the flag off removes the PodMonitors and `idp-allow-prometheus`. Test both states in envtest.
+
+The PodMonitor CRD arrives after the operator starts (CRDs are sync wave 14, the operator wave 12), and
+the existing CRD check runs once at startup. Move the CRD app before wave 12; a missing CRD must still
+skip only the PodMonitor, not the WorkloadIdentity controller.
 
 ### 3. Limits on tenant targets (set on every PodMonitor)
 
-Starting values, to be measured: `sampleLimit: 1000`, `targetLimit: 20`, `labelLimit: 30`,
-`labelValueLengthLimit: 200`. Over a limit, the scrape fails for that workload only.
+Starting values, to be measured: `interval: 60s`, `bodySizeLimit: 1MB`, `sampleLimit: 1000`,
+`targetLimit: 20`, `labelLimit: 30`, `labelNameLengthLimit: 100`, `labelValueLengthLimit: 200`. Over a
+limit, the scrape fails for that workload only.
 
-`metricRelabelings` drop names starting `istio_`, `idp_`, `kube_`, `probe_` or `certmanager_`, so a
-tenant cannot feed series into platform dashboards. Target labels such as `namespace` already win over
-the app's own (`honorLabels` stays false).
+**`followRedirects: false` is required.** By default a tenant's `/metrics` could redirect Prometheus to
+another tenant's port 9090, or to its own `localhost:9090/federate`, and store the answer as the
+attacker's series.
+
+`metricRelabelings` drop names starting `istio_`, `pilot_`, `idp_`, `kube_`, `node_`, `container_`,
+`apiserver_`, `probe_` or `certmanager_`, and names containing `:` (recording rules). A denylist is only
+a backstop: platform dashboards and rules must also pin `job` or `namespace`. Target labels such as
+`namespace` already win over the app's own (`honorLabels` stays false).
+
+**Accepted risk (proposed):** these limits are per scrape. A tenant that changes label values on every
+scrape can still create on the order of a million series an hour per workload, and nothing caps the
+total. Watch `scrape_series_added`. The fix, if needed, is a second small Prometheus for tenants.
 
 ### 4. Admission policy
 
-- `idp-operator-scope`: cover `podmonitors` and pin the whole spec above, including the limits, the
-  relabelings and no annotations; update the pinned AuthorizationPolicy and NetworkPolicy shapes.
-- A new policy refuses `ServiceMonitor`, `PodMonitor`, `Probe` and `ScrapeConfig` in operator-managed
-  namespaces from anyone but the operator. Defence in depth: RBAC already refuses them.
+- `idp-operator-scope`: cover `podmonitors` and pin the whole spec above (limits, redirects, relabelings,
+  no annotations, no proxy, auth or TLS fields); update the AuthorizationPolicy and NetworkPolicy shapes.
+- A new policy refuses `ServiceMonitor`, `PodMonitor`, `Probe`, `ScrapeConfig` and `PrometheusRule` in
+  operator-managed namespaces from anyone but the operator. Rules are selected from every namespace by
+  the same release label and query all tenants. Defence in depth: RBAC already refuses them.
 
 ### 5. Portal charts
 
@@ -79,11 +97,17 @@ filter on `destination_service_namespace`.
 ## Risks to settle first (spike, cluster up)
 
 1. Prometheus in ambient still scrapes all current targets (39 up before the change).
-2. `monitoring` is default-deny, so the ambient kubelet probes (SNAT 169.254.7.127) will likely need
-   the same allow that tenant namespaces have.
+2. `monitoring` is default-deny, so the ambient kubelet probes (SNAT 169.254.7.127) need the same allow
+   that tenant namespaces have. It ships before the ambient label.
 3. Grafana, which stays outside the mesh, still reaches Prometheus.
 4. A tenant pod accepts the scrape with the new rules, and refuses it from any other pod.
-5. Memory of Prometheus before and after (limit 1 GiB).
+5. A redirect from a tenant's `/metrics` is not followed.
+6. Memory of Prometheus before and after (limit 1 GiB).
+7. Gateway 5xx for a route with no working Service carry `destination_service_namespace`; if not, the
+   Traffic page misses those errors.
+
+No official document was found for Prometheus scraping from inside ambient, so items 1, 3 and 4 are
+unproven until the spike.
 
 ## Delivery slices
 
