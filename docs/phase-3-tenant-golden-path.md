@@ -73,9 +73,25 @@ attacker's series.
 a backstop: platform dashboards and rules must also pin `job` or `namespace`. Target labels such as
 `namespace` already win over the app's own (`honorLabels` stays false).
 
-**Accepted risk (proposed):** these limits are per scrape. A tenant that changes label values on every
+**Accepted risk:** these limits are per scrape. A tenant that changes label values on every
 scrape can still create on the order of a million series an hour per workload, and nothing caps the
-total. Watch `scrape_series_added`. The fix, if needed, is a second small Prometheus for tenants.
+total. Watch `scrape_series_added`. See "Shared Prometheus, and production".
+
+### Shared Prometheus, and production
+
+**Decision (owner, 2027-01-01): tenants share the platform Prometheus for now.** The node is crowded, and
+the tenants of this demo platform are under the owner's control. A tenant that overloads Prometheus takes
+platform monitoring down with it.
+
+With tenants the platform team does not control, do not share it:
+
+- Keep platform monitoring apart from tenant metrics.
+- Send tenant metrics to a multi-tenant backend (for example Grafana Mimir) or a managed service that
+  caps each tenant's active series.
+- Isolate collection too: an agent per tenant, or at least strict limits. Hostile tenants may need their
+  own cluster.
+
+The smallest step from here is a second Prometheus for tenant targets.
 
 ### 4. Admission policy
 
