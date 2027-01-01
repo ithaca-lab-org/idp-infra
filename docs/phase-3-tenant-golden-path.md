@@ -1,6 +1,7 @@
 # Phase 3 design: metrics for tenant apps (ADR 0013)
 
-Status: DRAFT, reviewed once (Opus, 2026-12-29), not accepted. Nothing here is built.
+Status: ACCEPTED by the owner 2027-01-01. Reviewed once (Opus, 2026-12-29); the fixes for that review were not re-reviewed.
+Nothing here is built, and scraping from inside the mesh is unproven until the spike.
 
 ## Goal
 
